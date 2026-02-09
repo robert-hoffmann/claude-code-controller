@@ -1,11 +1,27 @@
+"""Worker IPC service that wraps the in-process Claude code controller.
+
+The worker is responsible for:
+1. Accepting IPC commands over a Unix socket.
+2. Translating commands into controller calls.
+3. Broadcasting worker events to connected IPC clients.
+4. Maintaining a mirrored in-memory session/agent/message state.
+"""
+
 from __future__ import annotations
 
+# ============================================================================
+# Standard Library
+# ============================================================================
 import asyncio
 import logging
 import signal
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# ============================================================================
+# Project-Specific
+# ============================================================================
 from python_backend.common.ipc_protocol import (
     IpcProtocolError,
     decode_message,
@@ -19,8 +35,17 @@ from python_backend.worker.controller import ClaudeCodeController
 LOGGER = logging.getLogger("ccc.worker")
 MAX_MESSAGES_PER_AGENT = 500
 
+MessagePayload = dict[str, Any]
+AgentState = dict[str, Any]
+
 
 class WorkerService:
+    """Coordinate IPC command handling and controller event fan-out.
+
+    Args:
+        socket_path: Unix domain socket path used for IPC server binding.
+    """
+
     def __init__(self, socket_path: Path) -> None:
         self.socket_path = socket_path
         self.server: asyncio.AbstractServer | None = None
@@ -28,11 +53,16 @@ class WorkerService:
         self.clients: set[asyncio.StreamWriter] = set()
 
         self.session: dict[str, Any] = {"initialized": False, "teamName": ""}
-        self.agents: dict[str, dict[str, Any]] = {}
-        self.messages: dict[str, list[dict[str, Any]]] = {}
+        self.agents: dict[str, AgentState] = {}
+        self.messages: dict[str, list[MessagePayload]] = {}
         self.pending_approvals: dict[str, dict[str, Any]] = {}
 
+    # ============================================================================
+    # Lifecycle
+    # ============================================================================
     async def start(self) -> None:
+        """Start the worker IPC server on the configured socket path."""
+
         if self.socket_path.exists():
             self.socket_path.unlink()
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +74,8 @@ class WorkerService:
         LOGGER.info("Worker listening on unix://%s", self.socket_path)
 
     async def stop(self) -> None:
+        """Stop controller, close client connections, and remove IPC socket."""
+
         if self.controller:
             await self.controller.shutdown()
             self.controller = None
@@ -58,11 +90,21 @@ class WorkerService:
         if self.socket_path.exists():
             self.socket_path.unlink()
 
+    # ============================================================================
+    # IPC Command Handling
+    # ============================================================================
     async def _handle_client(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """Process IPC requests from a single client connection.
+
+        Args:
+            reader: Read stream for incoming newline-delimited JSON messages.
+            writer: Write stream for IPC responses/events.
+        """
+
         self.clients.add(writer)
         peer = writer.get_extra_info("peername")
         LOGGER.info("IPC client connected: %s", peer)
@@ -101,6 +143,19 @@ class WorkerService:
             LOGGER.info("IPC client disconnected")
 
     async def _dispatch(self, cmd: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Route incoming command names to worker command handlers.
+
+        Args:
+            cmd: Command identifier.
+            payload: Command payload object.
+
+        Returns:
+            dict[str, Any]: Result payload for IPC response.
+
+        Raises:
+            RuntimeError: If command name is unknown.
+        """
+
         if cmd == "session.init":
             return await self._cmd_session_init(payload)
         if cmd == "session.shutdown":
@@ -131,7 +186,19 @@ class WorkerService:
             return {"ok": True}
         raise RuntimeError(f"Unknown command: {cmd}")
 
+    # ----------------------------------------------------------------------------
+    # Session Commands
+    # ----------------------------------------------------------------------------
     async def _cmd_session_init(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Initialize a new controller session with optional auth/env settings.
+
+        Args:
+            payload: Session initialization options.
+
+        Returns:
+            dict[str, Any]: Current session status object.
+        """
+
         if self.controller:
             await self.controller.shutdown()
 
@@ -139,7 +206,7 @@ class WorkerService:
         self.messages.clear()
         self.pending_approvals.clear()
 
-        env = {
+        env: dict[str, str] = {
             "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
             **(payload.get("env") or {}),
         }
@@ -167,6 +234,12 @@ class WorkerService:
         return self.session
 
     async def _cmd_session_shutdown(self) -> dict[str, Any]:
+        """Shutdown current session and clear mirrored worker state.
+
+        Returns:
+            dict[str, Any]: Acknowledgement payload.
+        """
+
         if self.controller:
             await self.controller.shutdown()
             self.controller = None
@@ -180,31 +253,45 @@ class WorkerService:
         return {"ok": True}
 
     def _require_controller(self) -> ClaudeCodeController:
+        """Return initialized controller or raise a runtime error.
+
+        Returns:
+            ClaudeCodeController: Active controller instance.
+
+        Raises:
+            RuntimeError: If session has not been initialized.
+        """
+
         if not self.controller:
             raise RuntimeError("Controller not initialized")
         return self.controller
 
+    # ----------------------------------------------------------------------------
+    # Agent Commands
+    # ----------------------------------------------------------------------------
     async def _cmd_agent_spawn(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Spawn an agent and register local state for status/message tracking.
+
+        Args:
+            payload: Agent spawn payload from IPC.
+
+        Returns:
+            dict[str, Any]: Agent state after successful spawn.
+
+        Raises:
+            RuntimeError: If `name` is missing.
+        """
+
         ctrl = self._require_controller()
         name = payload.get("name")
         if not name:
             raise RuntimeError("name is required")
 
-        permissions = payload.get("permissions")
-        permission_mode = None
-        allowed_tools: list[str] | None = None
-        if isinstance(permissions, str):
-            permission_mode = {
-                "edit": "acceptEdits",
-                "plan": "plan",
-                "ask": "default",
-            }.get(permissions)
-        elif isinstance(permissions, list):
-            allowed_tools = [perm for perm in permissions if isinstance(perm, str) and perm]
+        permission_mode, allowed_tools = _normalize_permissions(payload.get("permissions"))
 
         previous_agent = self.agents.get(name)
         previous_messages = self.messages.get(name)
-        info = {
+        info: AgentState = {
             "name": name,
             "type": payload.get("type") or "general-purpose",
             "model": payload.get("model"),
@@ -242,6 +329,18 @@ class WorkerService:
         return dict(info)
 
     async def _cmd_agent_send(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send a user message to an agent and mirror it in local state.
+
+        Args:
+            payload: Send-message payload with `agent` and `message`.
+
+        Returns:
+            dict[str, Any]: Acknowledgement payload.
+
+        Raises:
+            RuntimeError: If required fields are missing.
+        """
+
         ctrl = self._require_controller()
         agent = payload.get("agent")
         message = payload.get("message")
@@ -263,6 +362,15 @@ class WorkerService:
         return {"ok": True}
 
     async def _cmd_agent_kill(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Force-kill an agent process.
+
+        Args:
+            payload: Payload containing `agent`.
+
+        Returns:
+            dict[str, Any]: Acknowledgement payload.
+        """
+
         ctrl = self._require_controller()
         name = payload.get("agent")
         if not name:
@@ -271,6 +379,15 @@ class WorkerService:
         return {"ok": True}
 
     async def _cmd_agent_shutdown(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Request graceful shutdown for an agent.
+
+        Args:
+            payload: Payload containing `agent`.
+
+        Returns:
+            dict[str, Any]: Acknowledgement payload.
+        """
+
         ctrl = self._require_controller()
         name = payload.get("agent")
         if not name:
@@ -279,6 +396,18 @@ class WorkerService:
         return {"ok": True}
 
     async def _cmd_agent_approve(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send plan or permission approval response to agent.
+
+        Args:
+            payload: Approval payload with request id and approval type.
+
+        Returns:
+            dict[str, Any]: Acknowledgement payload.
+
+        Raises:
+            RuntimeError: If required fields are missing or invalid.
+        """
+
         ctrl = self._require_controller()
         name = payload.get("agent")
         request_id = payload.get("requestId")
@@ -304,7 +433,16 @@ class WorkerService:
         self.pending_approvals.pop(request_id, None)
         return {"ok": True}
 
+    # ----------------------------------------------------------------------------
+    # Controller Event Wiring
+    # ----------------------------------------------------------------------------
     def _wire_controller_events(self, ctrl: ClaudeCodeController) -> None:
+        """Subscribe to controller events and mirror them to IPC clients.
+
+        Args:
+            ctrl: Active controller instance.
+        """
+
         async def on_spawned(name: str, pid: int) -> None:
             agent = self.agents.get(name)
             if agent:
@@ -359,7 +497,9 @@ class WorkerService:
                 "timestamp": parsed.get("timestamp"),
                 "planContent": parsed.get("planContent"),
             }
-            self.pending_approvals[approval["id"]] = approval
+            approval_id = approval.get("id")
+            if approval_id:
+                self.pending_approvals[approval_id] = approval
             await self._broadcast("approval.plan", {"approval": approval})
 
         async def on_permission(name: str, parsed: dict[str, Any]) -> None:
@@ -371,7 +511,9 @@ class WorkerService:
                 "toolName": parsed.get("toolName"),
                 "description": parsed.get("description"),
             }
-            self.pending_approvals[approval["id"]] = approval
+            approval_id = approval.get("id")
+            if approval_id:
+                self.pending_approvals[approval_id] = approval
             await self._broadcast("approval.permission", {"approval": approval})
 
         async def on_error(err: Exception) -> None:
@@ -386,7 +528,17 @@ class WorkerService:
         ctrl.on("permission:request", on_permission)
         ctrl.on("error", on_error)
 
+    # ----------------------------------------------------------------------------
+    # State Helpers
+    # ----------------------------------------------------------------------------
     async def _broadcast(self, event: str, payload: dict[str, Any]) -> None:
+        """Broadcast an event to all connected IPC clients.
+
+        Args:
+            event: Worker event name.
+            payload: Event payload object.
+        """
+
         if not self.clients:
             return
         encoded = encode_message(make_event(event, payload))
@@ -402,13 +554,29 @@ class WorkerService:
             writer.close()
             await writer.wait_closed()
 
-    def _add_message(self, agent_name: str, msg: dict[str, Any]) -> None:
+    def _add_message(self, agent_name: str, msg: MessagePayload) -> None:
+        """Append a message and enforce per-agent message retention cap.
+
+        Args:
+            agent_name: Agent name.
+            msg: Message payload.
+        """
+
         bucket = self.messages.setdefault(agent_name, [])
         bucket.append(msg)
         if len(bucket) > MAX_MESSAGES_PER_AGENT:
             del bucket[:-MAX_MESSAGES_PER_AGENT]
 
     def _merge_agent_env(self, payload: dict[str, Any]) -> dict[str, str] | None:
+        """Merge per-agent environment settings from spawn payload.
+
+        Args:
+            payload: Spawn payload with optional env/api fields.
+
+        Returns:
+            dict[str, str] | None: Merged environment or None when empty.
+        """
+
         env: dict[str, str] = dict(payload.get("env") or {})
         if payload.get("apiKey"):
             env["ANTHROPIC_AUTH_TOKEN"] = payload["apiKey"]
@@ -417,13 +585,44 @@ class WorkerService:
         return env or None
 
 
+def _normalize_permissions(
+    permissions: Any,
+) -> tuple[str | None, list[str] | None]:
+    """Translate API permission input into controller spawn arguments.
+
+    Args:
+        permissions: Either preset string (`edit`/`plan`/`ask`) or tool list.
+
+    Returns:
+        tuple[str | None, list[str] | None]: Permission mode and allowed tools.
+    """
+
+    permission_mode: str | None = None
+    allowed_tools: list[str] | None = None
+    if isinstance(permissions, str):
+        permission_mode = {
+            "edit": "acceptEdits",
+            "plan": "plan",
+            "ask": "default",
+        }.get(permissions)
+    elif isinstance(permissions, list):
+        allowed_tools = [perm for perm in permissions if isinstance(perm, str) and perm]
+    return permission_mode, allowed_tools
+
+
 def _iso_now() -> str:
-    from datetime import datetime, timezone
+    """Return the current UTC timestamp in ISO-8601 format.
+
+    Returns:
+        str: UTC timestamp with timezone offset.
+    """
 
     return datetime.now(timezone.utc).isoformat()
 
 
 async def _run() -> None:
+    """Run worker service until process receives a stop signal."""
+
     logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
     service = WorkerService(settings.socket_path)
     await service.start()

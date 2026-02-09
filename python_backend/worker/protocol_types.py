@@ -1,9 +1,22 @@
+"""Typed dictionaries for worker/team/inbox protocol payloads."""
+
 from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
 
 class InboxMessage(TypedDict):
+    """Serialized inbox message file entry.
+
+    Attributes:
+        from_: Sender identifier.
+        text: Message payload text.
+        timestamp: ISO-8601 timestamp string.
+        read: Read flag.
+        color: Optional UI color override.
+        summary: Optional summary for compact display.
+    """
+
     from_: str
     text: str
     timestamp: str
@@ -29,6 +42,8 @@ StructuredType = Literal[
 
 
 class StructuredMessage(TypedDict, total=False):
+    """Parsed structured message payload fields."""
+
     type: StructuredType
     text: str
     from_: str
@@ -49,6 +64,8 @@ TaskStatus = Literal["pending", "in_progress", "completed"]
 
 
 class TeamMember(TypedDict, total=False):
+    """Team-member config entry."""
+
     agentId: str
     name: str
     agentType: str
@@ -64,6 +81,8 @@ class TeamMember(TypedDict, total=False):
 
 
 class TeamConfig(TypedDict):
+    """Team config file structure."""
+
     name: str
     description: str | None
     createdAt: int
@@ -73,6 +92,8 @@ class TeamConfig(TypedDict):
 
 
 class TaskFile(TypedDict, total=False):
+    """Task JSON file structure."""
+
     id: str
     subject: str
     description: str

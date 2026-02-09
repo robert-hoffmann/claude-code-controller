@@ -1,3 +1,5 @@
+"""Pydantic models for API request/response payload contracts."""
+
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -6,6 +8,8 @@ from pydantic import BaseModel, Field
 
 
 class InitSessionBody(BaseModel):
+    """Request body for `/api/session/init`."""
+
     teamName: str | None = None
     cwd: str | None = None
     claudeBinary: str | None = None
@@ -15,6 +19,8 @@ class InitSessionBody(BaseModel):
 
 
 class SpawnAgentBody(BaseModel):
+    """Request body for `/api/agents/spawn`."""
+
     name: str
     type: str | None = None
     model: str | None = None
@@ -26,11 +32,15 @@ class SpawnAgentBody(BaseModel):
 
 
 class SendMessageBody(BaseModel):
+    """Request body for `/api/agents/{name}/send`."""
+
     message: str
     summary: str | None = None
 
 
 class ApproveBody(BaseModel):
+    """Request body for `/api/agents/{name}/approve`."""
+
     requestId: str
     type: Literal["plan", "permission"]
     approve: bool = True
@@ -38,11 +48,15 @@ class ApproveBody(BaseModel):
 
 
 class SessionInfo(BaseModel):
+    """Session status payload."""
+
     initialized: bool
     teamName: str
 
 
 class AgentInfo(BaseModel):
+    """Agent status payload."""
+
     name: str
     type: str
     model: str | None = None
@@ -53,6 +67,8 @@ class AgentInfo(BaseModel):
 
 
 class MessageModel(BaseModel):
+    """Agent message payload model."""
+
     id: str
     from_: str = Field(alias="from")
     text: str
@@ -64,6 +80,8 @@ class MessageModel(BaseModel):
 
 
 class ApprovalModel(BaseModel):
+    """Pending approval payload model."""
+
     id: str
     agent: str
     type: Literal["plan", "permission"]
@@ -74,6 +92,8 @@ class ApprovalModel(BaseModel):
 
 
 class SnapshotModel(BaseModel):
+    """WebSocket snapshot payload model."""
+
     type: Literal["snapshot"] = "snapshot"
     session: SessionInfo
     agents: list[dict[str, Any]]

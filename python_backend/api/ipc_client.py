@@ -1,10 +1,18 @@
+"""Async IPC client used by the API service to communicate with worker."""
+
 from __future__ import annotations
 
+# ============================================================================
+# Standard Library
+# ============================================================================
 import asyncio
 import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+# ============================================================================
+# Project-Specific
+# ============================================================================
 from python_backend.common.ipc_protocol import (
     IpcProtocolError,
     decode_message,
@@ -16,10 +24,19 @@ LOGGER = logging.getLogger("ccc.api.ipc")
 
 
 class WorkerUnavailableError(RuntimeError):
-    """Raised when worker IPC is not connected."""
+    """Raised when worker IPC is not connected or becomes unavailable."""
 
 
 class IpcClient:
+    """Manage IPC connection, command RPC, and event subscriptions.
+
+    Args:
+        socket_path: Worker Unix socket path.
+        on_event: Async callback for worker event messages.
+        reconnect_delay: Delay between reconnect attempts in seconds.
+        on_connected: Optional callback fired after successful connection.
+    """
+
     def __init__(
         self,
         socket_path: Path,
@@ -42,15 +59,24 @@ class IpcClient:
 
     @property
     def connected(self) -> bool:
+        """Return connection state as a boolean flag."""
+
         return self._connected.is_set()
 
+    # ============================================================================
+    # Lifecycle
+    # ============================================================================
     async def start(self) -> None:
+        """Start background connection loop when not already running."""
+
         if self._running:
             return
         self._running = True
         self._task = asyncio.create_task(self._run(), name="ipc-client")
 
     async def stop(self) -> None:
+        """Stop background loop and fail pending RPC futures."""
+
         self._running = False
         self._connected.clear()
 
@@ -69,12 +95,31 @@ class IpcClient:
 
         self._fail_pending("IPC client stopped")
 
+    # ============================================================================
+    # RPC
+    # ============================================================================
     async def send_command(
         self,
         cmd: str,
         payload: dict[str, Any] | None = None,
         timeout: float = 15.0,
     ) -> dict[str, Any]:
+        """Send an RPC command and await worker response.
+
+        Args:
+            cmd: Worker command identifier.
+            payload: Command payload object.
+            timeout: Response timeout in seconds.
+
+        Returns:
+            dict[str, Any]: Worker response payload.
+
+        Raises:
+            WorkerUnavailableError: If connection is unavailable or write fails.
+            RuntimeError: Worker-returned command error.
+            TimeoutError: If response future times out.
+        """
+
         if not self.connected or not self._writer:
             raise WorkerUnavailableError("Worker is not connected")
 
@@ -102,7 +147,12 @@ class IpcClient:
         finally:
             self._pending.pop(request_id, None)
 
+    # ============================================================================
+    # Connection Loop
+    # ============================================================================
     async def _run(self) -> None:
+        """Run reconnect loop and continuously consume worker messages."""
+
         while self._running:
             try:
                 reader, writer = await asyncio.open_unix_connection(str(self.socket_path))
@@ -133,6 +183,12 @@ class IpcClient:
                 await asyncio.sleep(self.reconnect_delay)
 
     async def _read_loop(self) -> None:
+        """Read IPC lines and dispatch to event or pending response handlers.
+
+        Raises:
+            WorkerUnavailableError: When the worker disconnects.
+        """
+
         if not self._reader:
             return
 
@@ -167,6 +223,8 @@ class IpcClient:
                 future.set_exception(RuntimeError(data.get("error") or "Unknown worker error"))
 
     async def _cleanup_connection(self) -> None:
+        """Reset connection state and fail pending requests."""
+
         self._connected.clear()
         if self._writer:
             try:
@@ -179,6 +237,12 @@ class IpcClient:
         self._fail_pending("Worker disconnected")
 
     def _fail_pending(self, message: str) -> None:
+        """Fail all pending futures with a worker-unavailable error.
+
+        Args:
+            message: Error message attached to raised exceptions.
+        """
+
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(WorkerUnavailableError(message))

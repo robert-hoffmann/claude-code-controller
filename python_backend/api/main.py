@@ -1,12 +1,24 @@
+"""FastAPI service that bridges HTTP/WebSocket clients to worker IPC."""
+
 from __future__ import annotations
 
+# ============================================================================
+# Standard Library
+# ============================================================================
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Any
 
+# ============================================================================
+# Third-Party Packages
+# ============================================================================
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+# ============================================================================
+# Project-Specific
+# ============================================================================
 from python_backend.common.settings import settings
 
 from .ipc_client import IpcClient
@@ -19,6 +31,15 @@ LOGGER = logging.getLogger("ccc.api")
 
 @dataclass(slots=True)
 class BackendService:
+    """Container for runtime dependencies attached to FastAPI app state.
+
+    Attributes:
+        ipc: Worker IPC client.
+        mirror: In-memory state mirror synchronized from worker events.
+        ws_hub: WebSocket connection hub.
+        sync_task: Background snapshot sync task.
+    """
+
     ipc: IpcClient
     mirror: StateMirror
     ws_hub: WsHub
@@ -38,11 +59,13 @@ app.include_router(create_api_router())
 
 @app.on_event("startup")
 async def startup() -> None:
+    """Initialize IPC client, state mirror, and snapshot synchronization task."""
+
     logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
     mirror = StateMirror()
     ws_hub = WsHub()
 
-    async def handle_worker_event(event: str, payload: dict):
+    async def handle_worker_event(event: str, payload: dict[str, Any]) -> None:
         ws_events = mirror.handle_worker_event(event, payload)
         for ws_event in ws_events:
             await ws_hub.broadcast(ws_event)
@@ -62,6 +85,8 @@ async def startup() -> None:
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    """Stop background tasks and close IPC connection."""
+
     service: BackendService = app.state.backend_service
     if service.sync_task:
         service.sync_task.cancel()
@@ -74,6 +99,12 @@ async def shutdown() -> None:
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    """Attach websocket client to event hub and stream mirrored snapshots/events.
+
+    Args:
+        ws: Active FastAPI websocket connection.
+    """
+
     service: BackendService = app.state.backend_service
     await service.ws_hub.add(ws)
     try:
@@ -87,6 +118,12 @@ async def websocket_endpoint(ws: WebSocket) -> None:
 
 
 async def _snapshot_sync_loop(service: BackendService) -> None:
+    """Synchronize state mirror from worker snapshot after reconnects.
+
+    Args:
+        service: Backend service container.
+    """
+
     synced = False
     while True:
         try:
