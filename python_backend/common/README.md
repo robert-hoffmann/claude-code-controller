@@ -59,7 +59,7 @@ Event message:
 
 | Environment Variable            | Default                | Description |
 |---------------------------------|------------------------|-------------|
-| `CCC_SOCKET_PATH`               | `/tmp/ccc_worker.sock` | Worker IPC Unix socket path |
+| `CCC_SOCKET_PATH`               | `/tmp/ccc_worker.sock` | Worker IPC Unix socket path (POSIX runtime path) |
 | `CCC_API_HOST`                  | `127.0.0.1`            | FastAPI bind host |
 | `CCC_API_PORT`                  | `3456`                 | FastAPI bind port |
 | `CCC_LOG_LEVEL`                 | `INFO`                 | Log level for API/worker |
@@ -69,6 +69,7 @@ Event message:
 
 - Keep this package dependency-light and transport-focused.
 - Avoid app-level business logic here.
+- Maintain explicit platform boundaries for transport primitives.
 - Any shape change in protocol helpers should be reflected in:
   - API IPC client handling
   - Worker command/event handling

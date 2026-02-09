@@ -8,6 +8,8 @@ import pytest
 
 from python_backend.worker.inbox import parse_message, read_inbox, read_unread, write_inbox
 
+pytestmark = pytest.mark.posix_only
+
 
 def _use_temp_inbox_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Patch inbox path resolver to isolate file operations in tmp dir."""

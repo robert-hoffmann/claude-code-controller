@@ -23,6 +23,13 @@ Default endpoints:
 - WebSocket: `ws://127.0.0.1:3456/ws`
 - IPC socket: `/tmp/ccc_worker.sock`
 
+## Platform support
+
+- macOS/Linux: Fully supported for current worker + API runtime path.
+- Windows: Compatibility is currently verification-focused. Unix-specific runtime
+  primitives (Unix sockets, `fcntl`, and `pexpect` PTY process handling) are
+  intentionally isolated and validated in CI.
+
 ## Run both (dev helper)
 
 ```bash

@@ -3,7 +3,7 @@ name = "claude-code-controller-python-backend"
 version = "0.1.0"
 description = "FastAPI + worker split backend for claude-code-controller"
 readme = "python_backend/README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.110,<1",
   "uvicorn>=0.28,<1",
@@ -23,3 +23,6 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["python_backend/tests"]
+markers = [
+  "posix_only: test requires POSIX-only primitives such as fcntl or unix sockets",
+]

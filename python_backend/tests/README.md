@@ -22,6 +22,7 @@ projection, and worker behavior.
 | `test_worker_spawn.py`       | Worker spawn permission mapping and rollback in worker state |
 | `test_worker_broadcast.py`   | Broadcast robustness during client-set mutation |
 | `test_controller_spawn.py`   | Controller member rollback when process spawn fails |
+| `test_platform_audit.py`     | Runtime boundary checks for POSIX-only primitives |
 
 ## Run Tests
 
@@ -29,6 +30,12 @@ Run all backend tests:
 
 ```bash
 uv run -m pytest -q python_backend/tests
+```
+
+Run Windows-compatible subset only:
+
+```bash
+uv run -m pytest -q python_backend/tests -m "not posix_only"
 ```
 
 Run a focused subset:
@@ -44,6 +51,7 @@ uv run -m pytest -q python_backend/tests/test_api_routes.py
 - Use stubs/fakes for process and IPC boundaries.
 - Keep assertions on externally observable behavior.
 - Add regression tests whenever fixing a bug.
+- Mark POSIX-bound tests with `@pytest.mark.posix_only`.
 
 ## Adding New Tests
 
