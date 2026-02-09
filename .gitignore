@@ -8,3 +8,13 @@ package-lock.json
 test-live.ts
 web/dist/
 .env
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+*.pyo
+*.sock
+
+.github
+.codex
+.vscode
