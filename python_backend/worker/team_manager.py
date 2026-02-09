@@ -7,7 +7,7 @@ from __future__ import annotations
 # ============================================================================
 import json
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import time
 from typing import Any
@@ -133,6 +133,7 @@ class TeamManager:
     """
 
     team_name: str
+    session_id: str = field(init=False)
 
     def __post_init__(self) -> None:
         """Create a unique session id for the lead controller."""

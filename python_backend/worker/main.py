@@ -543,7 +543,7 @@ class WorkerService:
             return
         encoded = encode_message(make_event(event, payload))
         stale: list[asyncio.StreamWriter] = []
-        for writer in self.clients:
+        for writer in list(self.clients):
             try:
                 writer.write(encoded)
                 await writer.drain()

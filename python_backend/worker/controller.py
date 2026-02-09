@@ -246,22 +246,30 @@ class ClaudeCodeController:
         if self.default_env or opts.get("env"):
             merged_env = {**self.default_env, **(opts.get("env") or {})}
 
-        pid = await self.processes.spawn(
-            {
-                "teamName": self.team_name,
-                "agentName": name,
-                "agentId": agent_id,
-                "agentType": opts.get("type") or "general-purpose",
-                "model": opts.get("model"),
-                "cwd": cwd,
-                "parentSessionId": self.team.session_id,
-                "color": color,
-                "claudeBinary": self.claude_binary,
-                "permissions": opts.get("permissions"),
-                "permissionMode": opts.get("permissionMode"),
-                "env": merged_env,
-            }
-        )
+        try:
+            pid = await self.processes.spawn(
+                {
+                    "teamName": self.team_name,
+                    "agentName": name,
+                    "agentId": agent_id,
+                    "agentType": opts.get("type") or "general-purpose",
+                    "model": opts.get("model"),
+                    "cwd": cwd,
+                    "parentSessionId": self.team.session_id,
+                    "color": color,
+                    "claudeBinary": self.claude_binary,
+                    "permissions": opts.get("permissions"),
+                    "permissionMode": opts.get("permissionMode"),
+                    "env": merged_env,
+                }
+            )
+        except Exception:
+            # Keep team membership consistent when process creation fails.
+            try:
+                await self.team.remove_member(name)
+            except Exception:
+                pass
+            raise
 
         await self.emit("agent:spawned", name, pid or 0)
         return SpawnAgentResult(name=name, pid=pid)
