@@ -97,7 +97,8 @@ function nextId(): string {
 
 function getWsUrl(sessionId: string): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/ws/browser/${sessionId}`;
+  const base = new URL("ws/browser/", document.baseURI).pathname;
+  return `${proto}//${location.host}${base}${sessionId}`;
 }
 
 function extractTextFromBlocks(blocks: ContentBlock[]): string {

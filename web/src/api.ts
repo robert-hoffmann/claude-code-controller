@@ -1,6 +1,6 @@
 import type { SdkSessionInfo } from "./types.js";
 
-const BASE = "/api";
+const BASE = new URL("api", document.baseURI).pathname;
 
 async function post<T = unknown>(path: string, body?: object): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
